@@ -1,0 +1,373 @@
+CREATE DATABASE rag_resume;
+
+-- Enable UUID + crypto
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+
+
+CREATE OR REPLACE FUNCTION public.func_prepare_result(
+    _status boolean,
+    _message varchar,
+    _data jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RETURN jsonb_build_object(
+        'status', _status,
+        'message', _message,
+        'data', _data
+    );
+END;
+$$;
+
+
+CREATE TABLE user_master (
+    user_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_name VARCHAR(100) NOT NULL,
+    hashed_pwd VARCHAR(255) NOT NULL,
+    role_id INT NOT NULL CHECK (role_id IN (1, 2)), -- 1=admin, 2=user
+    status INT DEFAULT 1, -- 1=active, 0=inactive
+    contact_info JSONB,
+    created_at TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT now()
+);
+
+CREATE UNIQUE INDEX uq_user_email
+ON user_master ((contact_info->>'email'));
+
+CREATE UNIQUE INDEX uq_user_mobile
+ON user_master ((contact_info->>'mobile'))
+WHERE contact_info ? 'mobile';
+
+CREATE UNIQUE INDEX uq_user_name
+ON user_master (user_name);
+
+
+INSERT INTO user_master (
+    user_name,
+    hashed_pwd,
+    role_id,
+    contact_info,
+    created_at
+)
+VALUES (
+    'admin@admin.com',
+    crypt('123456', gen_salt('bf')),
+    1,
+    jsonb_build_object('email', 'admin@admin.com'),
+    now()
+);
+
+
+CREATE OR REPLACE FUNCTION func_manage_user(_payload jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_user_id UUID;
+    v_pwd TEXT;
+    v_email TEXT;
+    v_mobile TEXT;
+    v_count INT;
+BEGIN
+    v_user_id := (_payload->>'user_id')::UUID;
+    v_pwd := _payload->>'pwd';
+    v_email := _payload->'contact_info'->>'email';
+    v_mobile := _payload->'contact_info'->>'mobile';
+
+    -- Only users allowed
+    IF (_payload->>'role_id')::INT <> 2 THEN
+        RETURN func_prepare_result(false, 'Only user role allowed', NULL);
+    END IF;
+
+    -- DUPLICATE CHECK (CREATE / UPDATE)
+    SELECT COUNT(*) INTO v_count
+    FROM user_master
+    WHERE (
+            user_name = _payload->>'user_name'
+         OR contact_info->>'email' = v_email
+         OR contact_info->>'mobile' = v_mobile
+          )
+      AND (v_user_id IS NULL OR user_id <> v_user_id);
+
+    IF v_count > 0 THEN
+        RETURN func_prepare_result(
+            false,
+            'Duplicate user name / email / mobile found',
+            NULL
+        );
+    END IF;
+
+    -- CREATE
+    IF v_user_id IS NULL THEN
+        INSERT INTO user_master (
+            user_name,
+            hashed_pwd,
+            role_id,
+            contact_info,
+            created_at
+        )
+        VALUES (
+            _payload->>'user_name',
+            crypt(v_pwd, gen_salt('bf')),
+            2,
+            _payload->'contact_info',
+            now()
+        );
+
+        RETURN func_prepare_result(true, 'User created successfully', NULL);
+    END IF;
+
+    -- UPDATE
+    UPDATE user_master
+    SET
+        user_name = COALESCE(_payload->>'user_name', user_name),
+        hashed_pwd = CASE
+            WHEN v_pwd IS NOT NULL
+            THEN crypt(v_pwd, gen_salt('bf'))
+            ELSE hashed_pwd
+        END,
+        contact_info = COALESCE(_payload->'contact_info', contact_info),
+        updated_at = now()
+    WHERE user_id = v_user_id;
+
+    IF NOT FOUND THEN
+        RETURN func_prepare_result(false, 'User not found', NULL);
+    END IF;
+
+    RETURN func_prepare_result(true, 'User updated successfully', NULL);
+
+END;
+$$;
+
+
+CREATE OR REPLACE FUNCTION func_login(
+    _email VARCHAR,
+    _pwd VARCHAR,
+    _app_type INT -- 1 admin, 2 user
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_user RECORD;
+BEGIN
+    SELECT *
+    INTO v_user
+    FROM user_master
+    WHERE contact_info->>'email' = _email;
+
+    IF NOT FOUND THEN
+        RETURN func_prepare_result(false, 'Invalid email or password', NULL);
+    END IF;
+
+    IF v_user.status <> 1 THEN
+        RETURN func_prepare_result(false, 'User is inactive', NULL);
+    END IF;
+
+    IF v_user.role_id <> _app_type THEN
+        RETURN func_prepare_result(false, 'Role mismatch', NULL);
+    END IF;
+
+    IF NOT (v_user.hashed_pwd = crypt(_pwd, v_user.hashed_pwd)) THEN
+        RETURN func_prepare_result(false, 'Invalid email or password', NULL);
+    END IF;
+
+    RETURN func_prepare_result(
+        true,
+        'Login successful',
+        to_jsonb(v_user) - 'hashed_pwd'
+    );
+END;
+$$;
+
+
+
+CREATE TABLE resume_inventory (
+    resume_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL,
+    pdf_key VARCHAR(255) NOT NULL,
+    other_info JSONB,
+    status INT DEFAULT 1,
+    created_at TIMESTAMP DEFAULT now(),
+    updated_at TIMESTAMP DEFAULT now(),
+
+    CONSTRAINT fk_user_resume
+        FOREIGN KEY (user_id)
+        REFERENCES user_master(user_id)
+);
+
+
+CREATE OR REPLACE FUNCTION func_check_resume_limit(_user_id UUID)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_count INT;
+BEGIN
+    SELECT COUNT(*) INTO v_count
+    FROM resume_inventory
+    WHERE user_id = _user_id AND status = 1;
+
+    RETURN v_count < 4; -- max 4 resumes
+END;
+$$;
+
+
+CREATE OR REPLACE FUNCTION func_manage_resume(
+    _payload jsonb,
+    _user_id UUID,
+    _role_id INT
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_resume_id UUID;
+BEGIN
+    IF _role_id <> 2 THEN
+        RETURN func_prepare_result(false, 'Only users can manage resumes', NULL);
+    END IF;
+
+    v_resume_id := (_payload->>'resume_id')::UUID;
+
+    -- CREATE
+    IF v_resume_id IS NULL THEN
+        IF NOT func_check_resume_limit(_user_id) THEN
+            RETURN func_prepare_result(false, 'Resume limit exceeded', NULL);
+        END IF;
+
+        INSERT INTO resume_inventory (
+            user_id,
+            pdf_key,
+            other_info
+        )
+        VALUES (
+            _user_id,
+            _payload->>'pdf_key',
+            _payload->'other_info'
+        )
+        RETURNING resume_id INTO v_resume_id;
+
+        RETURN func_prepare_result(
+            true, 
+            'Resume created', 
+            jsonb_build_object('resume_id', v_resume_id)
+        );
+    END IF;
+
+    -- UPDATE
+    UPDATE resume_inventory
+    SET
+        pdf_key = COALESCE(_payload->>'pdf_key', pdf_key),
+        other_info = COALESCE(_payload->'other_info', other_info),
+        updated_at = now()
+    WHERE resume_id = v_resume_id
+      AND user_id = _user_id;
+
+    RETURN func_prepare_result(true, 'Resume updated', NULL);
+END;
+$$;
+
+
+-- Get resume metadata with user information
+CREATE OR REPLACE FUNCTION func_get_resume_metadata(_payload jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_resumes jsonb;
+    v_resume_ids jsonb;
+BEGIN
+    v_resume_ids := _payload->'resume_ids';
+    
+    -- Handle empty array
+    IF v_resume_ids IS NULL OR jsonb_array_length(v_resume_ids) = 0 THEN
+        RETURN func_prepare_result(true, 'No resumes found', jsonb_build_object('resumes', '[]'::jsonb));
+    END IF;
+
+    SELECT jsonb_build_object(
+        'resumes', COALESCE(jsonb_agg(
+            jsonb_build_object(
+                'resume_id', ri.resume_id,
+                'user_id', ri.user_id,
+                'user_name', um.user_name,
+                'user_contact', um.contact_info,
+                'pdf_key', ri.pdf_key,
+                'personal_info', ri.other_info->'personal_info',
+                'skills', ri.other_info->'skills',
+                'education_info', ri.other_info->'education_info',
+                'work_experience_info', ri.other_info->'work_experience_info',
+                'status', ri.status,
+                'created_at', ri.created_at,
+                'updated_at', ri.updated_at
+            )
+        ), '[]'::jsonb)
+    ) INTO v_resumes
+    FROM resume_inventory ri
+    INNER JOIN user_master um ON ri.user_id = um.user_id
+    WHERE ri.resume_id::text IN (
+        SELECT jsonb_array_elements_text(v_resume_ids)
+    )
+    AND ri.status = 1;
+
+    RETURN func_prepare_result(true, 'Resume metadata retrieved', v_resumes);
+END;
+$$;
+
+
+---
+SELECT public.func_login(
+	'admin@admin.com',
+	'123456',
+	1
+)
+
+---
+
+SELECT func_manage_user(
+    jsonb_build_object(
+        'user_name', 'john_doe',
+        'pwd', 'password123',
+        'role_id', 2,
+        'contact_info', jsonb_build_object(
+            'email', 'john.doe@gmail.com',
+            'mobile', '9876543210'
+        )
+    )
+);
+
+
+
+
+SELECT func_manage_user(
+    jsonb_build_object(
+        'user_id', 'c7c1a6b4-5c5b-4f9b-b5b6-9b0f41a8c111',
+        'user_name', 'john_doe_updated',
+        'pwd', 'newpassword456',
+        'role_id', 2,
+        'contact_info', jsonb_build_object(
+            'email', 'john.doe@gmail.com',
+            'mobile', '9123456789'
+        )
+    )
+);
+
+
+
+SELECT func_manage_user(
+    jsonb_build_object(
+        'user_id', 'dbc3fb6d-c1ba-4169-8a18-ac9d65c7a4c0',
+        'user_name', 'john_doe_updated',
+        'pwd', 'newpassword456',
+        'role_id', 2,
+        'contact_info', jsonb_build_object(
+            'email', 'john.doe@gmail.com',
+            'mobile', '9123456789'
+        )
+    )
+);
+
+

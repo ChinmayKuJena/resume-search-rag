@@ -1,0 +1,197 @@
+### Variables
+@baseUrl = http://localhost:3000
+@adminToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdGF0dXMiOjEsInJvbGVfaWQiOjEsInVzZXJfaWQiOiI5NzI2NTUzYS03MDM5LTRlZmEtODU2NS1lZmFiYzEyMzExNTMiLCJ1c2VyX25hbWUiOiJhZG1pbkBhZG1pbi5jb20iLCJjcmVhdGVkX2F0IjoiMjAyNi0wMS0yNlQxMzozOToxMS42NTE3MzYiLCJ1cGRhdGVkX2F0IjoiMjAyNi0wMS0yNlQxMzozOToxMS42NTE3MzYiLCJjb250YWN0X2luZm8iOnsiZW1haWwiOiJhZG1pbkBhZG1pbi5jb20ifSwiaWF0IjoxNzcyNDYyMjc4LCJleHAiOjE3NzI0Njk0Nzh9.5-szxwB1_fbRRnmKA7CVxb6kwnlw9aGuu-muZVX2hk4
+@userToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdGF0dXMiOjEsInJvbGVfaWQiOjIsInVzZXJfaWQiOiJkYmMzZmI2ZC1jMWJhLTQxNjktOGExOC1hYzlkNjVjN2E0YzAiLCJ1c2VyX25hbWUiOiJqb2huX2RvZV91cGRhdGVkIiwiY3JlYXRlZF9hdCI6IjIwMjYtMDEtMjZUMTM6NDM6MzYuNTI4MDE2IiwidXBkYXRlZF9hdCI6IjIwMjYtMDEtMjZUMTQ6MzM6NTYuOTg1MzE1IiwiY29udGFjdF9pbmZvIjp7ImVtYWlsIjoiam9obi5kb2VAZ21haWwuY29tIiwibW9iaWxlIjoiOTEyMzQ1Njc4OSJ9LCJpYXQiOjE3NzI0NjIzNzQsImV4cCI6MTc3MjQ2OTU3NH0.sMwtApwv1pau6u7tpX-NDU-SXJjcTCg7sd9BpmhpX6E
+
+################################################################################
+### USER AUTHENTICATION APIs
+################################################################################
+
+### User Login
+POST {{baseUrl}}/users/auth/login
+Content-Type: application/json
+
+{
+  "email": "john.doe@gmail.com",
+  "pwd": "123456"
+}
+
+### User Register
+POST {{baseUrl}}/users/register
+Content-Type: application/json
+
+{
+  "payload": {
+    "user_name": "john_doe",
+    "pwd": "password123",
+    "contact_info": {
+      "email": "john.doe@gmail.com",
+      "mobile": "9876543210"
+    }
+  }
+}
+
+### User Update Profile (must be logged in as user)
+PATCH {{baseUrl}}/users/update/USER_ID_HERE
+Authorization: Bearer {{userToken}}
+Content-Type: application/json
+
+{
+  "payload": {
+    "user_name": "john_doe_updated",
+    "pwd": "newpassword456",
+    "contact_info": {
+      "email": "john.updated@gmail.com",
+      "mobile": "9123456789"
+    }
+  }
+}
+
+################################################################################
+### ADMIN APIs
+################################################################################
+
+### Admin Login
+POST {{baseUrl}}/admin/auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@admin.com",
+  "pwd": "123456"
+}
+
+### Admin Update User (admin only)
+PATCH {{baseUrl}}/admin/update/USER_ID_HERE
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "payload": {
+    "user_name": "updated_user_name",
+    "pwd": "newpassword",
+    "role_id": 2,
+    "contact_info": {
+      "email": "updated@email.com",
+      "mobile": "9999999999"
+    }
+  }
+}
+
+################################################################################
+### RESUME APIs
+################################################################################
+
+### Upload Resume (user only)
+# NOTE: Replace the path below with your actual PDF file path
+# Example: < C:/Users/YourName/Documents/resume.pdf
+POST {{baseUrl}}/resumes/upload
+Authorization: Bearer {{userToken}}
+Content-Type: multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW
+
+------WebKitFormBoundary7MA4YWxkTrZu0gW
+Content-Disposition: form-data; name="file"; filename="resume.pdf"
+Content-Type: application/pdf
+
+< C:/Users/chinm/Downloads/Abhishek_Sen_Resume.pdf
+------WebKitFormBoundary7MA4YWxkTrZu0gW--
+
+### Alternative: Upload Resume (Simpler Format)
+# Using REST Client's automatic multipart handling
+POST {{baseUrl}}/resumes/upload
+Authorization: Bearer {{userToken}}
+Content-Type: multipart/form-data
+
+------WebKitFormBoundary
+Content-Disposition: form-data; name="file"; filename="my-resume.pdf"
+Content-Type: application/pdf
+
+< C:/path/to/your/actual/resume.pdf
+------WebKitFormBoundary--
+
+
+### Search Resumes - User (searches own resumes only)
+GET {{baseUrl}}/resumes/search?q=python developer&limit=10
+Authorization: Bearer {{userToken}}
+
+### Search Resumes - Admin (searches all resumes)
+GET {{baseUrl}}/resumes/search?q=senior engineer&limit=5
+Authorization: Bearer {{adminToken}}
+
+### Search Resumes - Skills Query
+GET {{baseUrl}}/resumes/search?q=javascript react node&limit=20
+Authorization: Bearer {{userToken}}
+
+### Search Resumes - Experience Query
+GET {{baseUrl}}/resumes/search?q=5 years experience in backend development
+Authorization: Bearer {{adminToken}}
+
+### Search Resumes - Education Query
+GET {{baseUrl}}/resumes/search?q=masters degree computer science
+Authorization: Bearer {{userToken}}
+
+################################################################################
+### TESTING WORKFLOW
+################################################################################
+
+### Step 1: Login as User
+# @name userLogin
+POST {{baseUrl}}/users/auth/login
+Content-Type: application/json
+
+{
+  "user_name": "john_doe",
+  "pwd": "password123"
+}
+
+### Step 2: Extract token from response and use it
+# After running above, copy the token from response
+# Then replace {{userToken}} variable at the top
+
+### Step 3: Login as Admin
+# @name adminLogin
+POST {{baseUrl}}/admin/auth/login
+Content-Type: application/json
+
+{
+  "user_name": "admin@admin.com",
+  "pwd": "123456"
+}
+
+### Step 4: Upload a Resume (requires user token)
+# Use the token from Step 1
+
+### Step 5: Search Resumes
+# Use appropriate token based on role
+
+################################################################################
+### NOTES
+################################################################################
+
+# 1. Replace USER_ID_HERE with actual user UUID
+# 2. Update @userToken and @adminToken after login
+# 3. For file upload:
+#    - Replace the file path with your actual PDF file location
+#    - Use forward slashes (/) even on Windows: C:/Users/Name/file.pdf
+#    - Make sure the PDF file is valid and exists at that path
+#    - You can also test with curl:
+#      curl -X POST http://localhost:3000/resumes/upload \
+#        -H "Authorization: Bearer YOUR_TOKEN" \
+#        -F "file=@/path/to/your/resume.pdf"
+# 4. Default admin credentials: admin@admin.com / 123456
+# 5. Port: 3000 (configurable via PORT environment variable)
+# 6. All authenticated endpoints require Bearer token in Authorization header
+# 7. Users can only search their own resumes
+# 8. Admins can search all resumes in the system
+
+################################################################################
+### CURL EXAMPLES (Alternative to REST Client)
+################################################################################
+
+# Upload resume using curl (replace paths and token)
+# curl -X POST http://localhost:3000/resumes/upload \
+#   -H "Authorization: Bearer YOUR_USER_TOKEN" \
+#   -F "file=@C:/path/to/your/resume.pdf"
+
+# Search resumes
+# curl -X GET "http://localhost:3000/resumes/search?q=python%20developer&limit=10" \
+#   -H "Authorization: Bearer YOUR_TOKEN"
